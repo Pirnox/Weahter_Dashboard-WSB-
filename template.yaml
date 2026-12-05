@@ -30,6 +30,13 @@ Parameters:
     Type: String
     AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
     Description: Adres e-mail na alerty budzetowe (1 / 5 / 10 USD miesiecznie).
+  AppEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Przelacznik aplikacji. false = CloudFront wylaczony (strona nie odpowiada, adres zostaje)
+      + HTTP API z limitem 0 (kazde zapytanie -> 429, bez wywolania Lambdy/OWM). Dane zostaja.
   DevAllowedOrigin:
     Type: String
     Default: http://localhost:8080
@@ -40,6 +47,10 @@ Parameters:
     MinValue: 60
     MaxValue: 3600
     Description: Czas zycia wpisu w WeatherCache (sekundy). Wymaganie - 10 minut.
+
+# ---------------------------------------------------------------------------
+Conditions:
+  IsAppEnabled: !Equals [!Ref AppEnabled, "true"]
 
 # ---------------------------------------------------------------------------
 Globals:
@@ -112,7 +123,7 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Metadata:
       com.aws.cloudformation.Context:
-        why: HTTP API tanszy i szybszy od REST API; throttling chroni budzet i limit OWM (60 req/min)
+        why: HTTP API tanszy i szybszy od REST API; throttling chroni budzet i limit OWM (60 req/min); AppEnabled=false -> limit 0
         must:
           - CORS tylko dla domeny CloudFront + origin dev
     Properties:
@@ -125,8 +136,9 @@ Resources:
         AllowHeaders: [Content-Type, X-Client-Id]
         MaxAge: 600
       DefaultRouteSettings:
-        ThrottlingBurstLimit: 20
-        ThrottlingRateLimit: 10
+        # AppEnabled=false -> limit 0: API Gateway odrzuca wszystko (429) zanim dotrze do Lambdy
+        ThrottlingBurstLimit: !If [IsAppEnabled, 20, 0]
+        ThrottlingRateLimit: !If [IsAppEnabled, 10, 0]
       AccessLogSettings:
         DestinationArn: !GetAtt ApiAccessLogGroup.Arn
         Format: >-
@@ -302,7 +314,7 @@ Resources:
         why: HTTPS (N2) + cache statyki; PriceClass_100 = najtansze edge (EU/NA)
     Properties:
       DistributionConfig:
-        Enabled: true
+        Enabled: !If [IsAppEnabled, true, false]   # wylaczenie zachowuje domene *.cloudfront.net
         Comment: !Sub "${AWS::StackName} frontend"
         DefaultRootObject: index.html
         HttpVersion: http2and3
