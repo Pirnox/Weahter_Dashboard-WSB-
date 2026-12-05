@@ -14,7 +14,7 @@
   const LS_LAST = "wd.lastPlace";
   const REQUEST_TIMEOUT_MS = 10000;
   const SUGGEST_DEBOUNCE_MS = 300;
-  const SUGGEST_MIN_LEN = 2;
+  const SUGGEST_MIN_LEN = 3; // jak GEO_MIN_LEN w Lambdzie
   // Miejsce pokazywane przy pierwszej wizycie (brak zapisanego ostatniego miasta).
   // Mozna nadpisac w config.js: defaultPlace: { label, lat, lon }
   const DEFAULT_PLACE = (window.APP_CONFIG && window.APP_CONFIG.defaultPlace)

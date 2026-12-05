@@ -2,15 +2,17 @@
 
 Projekt zaliczeniowy (WSB): bezserwerowy dashboard pogodowy na AWS.
 
+**🌐 Aplikacja: https://dqcotuzsvdnlg.cloudfront.net**
+
 ## Status realizacji
 
 | Etap | Zakres | Status |
 |------|--------|--------|
-| **1. Infra** | `template.yaml` (AWS SAM), budżet, SSM, konfiguracja wdrożenia | 🟡 Szablon zwalidowany i zbudowany, czeka na pierwszy deploy |
-| **2. Backend** | Lambdy `weather` i `favorites` (Python 3.12), testy | 🟡 Kod i testy gotowe (53/53 ✅), czeka na test z prawdziwym OWM po deployu |
-| **3. Frontend** | HTML/CSS/JS w S3 + CloudFront | 🟡 Gotowy i sprawdzony na lokalnym mock API, czeka na deploy |
+| **1. Infra** | `template.yaml` (AWS SAM), budżet, SSM, konfiguracja wdrożenia | ✅ Wdrożone (stack `weather-dashboard`, eu-central-1) |
+| **2. Backend** | Lambdy `weather` i `favorites` (Python 3.12), testy | ✅ Wdrożone, 55/55 testów, test end-to-end OK |
+| **3. Frontend** | HTML/CSS/JS w S3 + CloudFront | ✅ Wdrożone na CloudFront |
 
-> Ostatnia aktualizacja: 2026-12-05
+> Ostatnia aktualizacja: 2026-12-05 (po wdrożeniu)
 
 ---
 
@@ -26,15 +28,15 @@ Projekt zaliczeniowy (WSB): bezserwerowy dashboard pogodowy na AWS.
 - [x] Uprawnienie do odczytu tylko jednego parametru SSM z kluczem OWM
 - [x] S3 (prywatny, szyfrowany, wersjonowany) + CloudFront z OAC, HTTPS, nagłówki bezpieczeństwa
 - [x] Grupy logów CloudWatch z retencją 14 dni
-- [x] AWS Budget 5 USD/mies.: alert e-mail przy 80% faktycznych i 100% prognozowanych kosztów
+- [x] AWS Budget: alerty e-mail przy faktycznym koszcie 1 / 5 / 10 USD oraz prognozie > 10 USD
 - [x] Walidacja szablonu: `cfn-lint` 1.61.0 i `sam validate --lint` bez błędów
 - [x] Instalacja AWS SAM CLI 1.174.1 i logowanie do AWS
 - [x] `sam build` przechodzi
 - [x] Policy IAM dla grupy `projekt`, żeby zespół mógł deployować (`infra/iam/team-sam-deploy-policy.json`)
-- [ ] Podpięcie tej policy do grupy `projekt` (czeka na decyzję)
-- [ ] Utworzenie parametru SSM z kluczem OpenWeatherMap
-- [ ] Pierwszy `sam deploy`
-- [ ] Weryfikacja: outputy stacka, budżet widoczny w konsoli
+- [x] Policy `WeatherDashboardSamDeploy` podpięta do grupy `projekt` i zweryfikowana symulatorem IAM
+- [x] Parametr SSM z kluczem OpenWeatherMap
+- [x] Pierwszy `sam deploy`
+- [x] Weryfikacja: outputy stacka, CORS tylko dla CloudFront, HTTP → HTTPS
 
 ### Etap 2: Backend
 
@@ -43,12 +45,12 @@ Projekt zaliczeniowy (WSB): bezserwerowy dashboard pogodowy na AWS.
 - [x] `weather`: mapowanie błędów: 404 nieznane miasto, 429 limit API, 502/504 błąd/timeout OWM (F5)
 - [x] `favorites`: lista, dodawanie, usuwanie miast dla nagłówka `X-Client-Id`, walidacja wejścia, limit 20 miast
 - [x] Logowanie strukturalne (JSON) do CloudWatch
-- [x] `weather`: `GET /cities?q=`: podpowiedzi miast z OWM Geocoding API (polskie nazwy, region, kraj), cache 24 h
+- [x] `weather`: `GET /cities?q=`: podpowiedzi miast z Open-Meteo Geocoding API (wyszukiwanie po fragmencie nazwy, nazwy i regiony po polsku), cache 24 h
 - [x] `weather`: pogoda po współrzędnych (`?lat=&lon=`), jednoznaczna dla miast o tej samej nazwie
 - [x] `favorites`: ulubione zapamiętują współrzędne, usuwanie po `id`
 - [x] Testy jednostkowe: pytest + moto (DynamoDB, SSM), OWM mockowane (53 testy)
-- [ ] Test end-to-end na wdrożonym API z prawdziwym kluczem OWM
-- [ ] Pomiar czasów odpowiedzi (N1) z access logów API
+- [x] Test end-to-end na wdrożonym API z prawdziwym kluczem OWM
+- [x] Pomiar czasów odpowiedzi (N1): z cache ok. 0,14 s, bez cache ok. 0,25 s (pełny czas z klienta w Polsce, z TLS), wymaganie spełnione
 
 ### Etap 3: Frontend
 
@@ -62,7 +64,7 @@ Projekt zaliczeniowy (WSB): bezserwerowy dashboard pogodowy na AWS.
 - [x] `config.js` z adresem API generowany z outputów stacka (`scripts/deploy-frontend.sh`)
 - [x] Skrypt wdrożenia: `aws s3 sync` + invalidacja CloudFront
 - [x] Lokalny mock API (`scripts/mock_api.py`) do pracy bez AWS
-- [ ] Test na wdrożonym środowisku (CloudFront + prawdziwe API)
+- [x] Test na wdrożonym środowisku (CloudFront + prawdziwe API)
 
 ---
 
@@ -87,7 +89,7 @@ Przeglądarka ──HTTPS──> CloudFront ──OAC──> S3 (statyczny front
                     └── GET/POST/DELETE /favorites ──> Lambda favorites ──> DynamoDB Favorites
 ```
 
-Całą infrastrukturę opisuje jeden plik `template.yaml` (AWS SAM). Wdraża się ją poleceniem `sam deploy`. Skonfigurowany jest budżet AWS z alertem przy 5 USD miesięcznie.
+Całą infrastrukturę opisuje jeden plik `template.yaml` (AWS SAM). Wdraża się ją poleceniem `sam deploy`. Skonfigurowany jest budżet AWS z alertami e-mail przy 1, 5 i 10 USD miesięcznie (alerty tylko powiadamiają, niczego nie wyłączają).
 
 ## 2. Wymagania
 
@@ -127,7 +129,7 @@ Nie ma kosztów jednorazowych. Plan OpenWeatherMap jest darmowy i nie planujemy 
 - Platforma: AWS, region `eu-central-1`. Czas wyświetlany w strefie `Europe/Warsaw`.
 - Zespół: 3 osoby, realizacja w ramach zajęć.
 - Technologie: Python 3.12 (Lambda), HTML, CSS i JavaScript bez frameworka, AWS SAM do wdrożenia, GitHub jako repozytorium.
-- Dane pogodowe: OpenWeatherMap (plan darmowy).
+- Dane pogodowe: OpenWeatherMap (plan darmowy). Wyszukiwarka miast: Open-Meteo Geocoding (darmowe, bez klucza).
 - Ruch: demonstracyjny, kilkadziesiąt zapytań dziennie.
 
 ## 5. Opis działania
@@ -154,7 +156,8 @@ Nie ma kosztów jednorazowych. Plan OpenWeatherMap jest darmowy i nie planujemy 
 | D7 | CORS | API akceptuje tylko domenę CloudFront oraz `http://localhost:8080` (dev, parametr `DevAllowedOrigin`). |
 | D8 | Lambda arm64 | Graviton: tańszy o ok. 20% przy identycznym kodzie w Pythonie. |
 | D9 | Uprawnienia zespołu | Grupa `projekt` ma `PowerUserAccess`, który nie obejmuje IAM, a `sam deploy` tworzy role dla Lambd. Dodatkowa policy pozwala zarządzać tylko rolami `weather-dashboard-*` i przekazywać je wyłącznie do Lambdy. |
-| D11 | Podpowiedzi i jednoznaczność miast | Wiele miast ma tę samą nazwę (Springfield, Waszyngton). Podpowiedzi pochodzą z OWM Geocoding API (darmowe, liczą się do tego samego limitu 60/min). Frontend wysyła zapytanie po 300 ms przerwy w pisaniu i od 2 znaków, a wyniki są w cache 24 h. Po wybraniu podpowiedzi pogodę pobieramy po współrzędnych (zaokrąglonych do 0,01°, ok. 1 km). Enter bez wyboru bierze pierwsze trafienie. |
+| D11 | Podpowiedzi i jednoznaczność miast | Wiele miast ma tę samą nazwę (Springfield, Waszyngton). Podpowiedzi pochodzą z **Open-Meteo Geocoding API** (darmowe do użytku niekomercyjnego, bez klucza, dane GeoNames CC BY 4.0). Geocoding OWM szuka tylko pełnych nazw (`Katow` → „Kąty”), więc nie nadaje się do autouzupełniania. Zapytanie leci od 3 znaków, po 300 ms przerwy w pisaniu, a wyniki są w cache 24 h. Po wybraniu podpowiedzi pogodę z OWM pobieramy po współrzędnych (zaokrąglonych do 0,01°). Enter bez wyboru bierze pierwsze trafienie. |
+| D12 | Ryzyko uprawnień zespołu | Policy D9 pozwala tworzyć role `weather-dashboard-*` z dowolną treścią, więc członek grupy `projekt` mógłby teoretycznie nadać sobie szersze uprawnienia (np. przez Lambdę z rozbudowaną rolą). Przy zaufanym, 3-osobowym zespole na czas zajęć ryzyko jest akceptowalne. Pełna blokada wymagałaby *permissions boundary* dla ról stacka. |
 | D10 | Strefa czasowa | Wszystkie czasy w odpowiedzi API są w ISO 8601 ze strefą `Europe/Warsaw`. Paczka `tzdata` jest dołączona do Lambdy, żeby nie zależeć od plików strefowych w systemie. |
 
 ## 7. Struktura repozytorium
@@ -187,14 +190,14 @@ Bazowy URL: output `ApiUrl` stacka. Wszystkie błędy mają format `{"error": "<
 
 ### `GET /cities?q=<początek nazwy>`
 
-Podpowiedzi do 5 miast. Poniżej 2 znaków zwraca pustą listę bez pytania OWM.
+Podpowiedzi do 5 miast (źródło: Open-Meteo, D11). Poniżej 3 znaków zwraca pustą listę bez zapytania do Open-Meteo.
 
 ```json
-{"cities": [{"name": "Waszyngton", "originalName": "Washington", "state": "District of Columbia",
-             "country": "US", "lat": 38.9, "lon": -77.04}]}
+{"cities": [{"name": "Waszyngton", "state": "Dystrykt Kolumbii", "country": "US",
+             "population": 689545, "lat": 38.9, "lon": -77.04}]}
 ```
 
-`name` to nazwa polska (`local_names.pl`), jeśli OWM ją zna, w przeciwnym razie nazwa oryginalna.
+`name` i `state` są po polsku, jeśli GeoNames zna polską nazwę. `country` to kod ISO-3166.
 
 ### `GET /weather?lat=<..>&lon=<..>` (zalecane) lub `GET /weather?city=<miasto>`
 
@@ -264,11 +267,19 @@ Mock ma dwa tryby:
 
   Klucza nie zapisuj w żadnym pliku w repo. Pozwala to sprawdzić komunikaty błędów (F5). Żeby pracować lokalnie na prawdziwym API, wpisz w `config.js` wartość `ApiUrl` ze stacka (CORS dopuszcza `localhost:8080`).
 
+> 💡 **Git Bash na Windows** przerabia argumenty zaczynające się od `/` na ścieżki Windows, więc `--name /weather-dashboard/owm-api-key` zamienia się w `C:/Program Files/Git/weather-dashboard/...` i AWS CLI zwraca `ParameterNotFound`. Przed poleceniami `aws ssm` wpisz `export MSYS_NO_PATHCONV=1` albo użyj PowerShell.
+>
+> 💡 **Nowy klucz OWM** aktywuje się z opóźnieniem (od kilku minut do 2 h). Do tego czasu API zwraca `401`, a nasze API odpowiada `500 config_error`.
+
 > 💡 Repo w folderze OneDrive potrafi blokować pliki w `.aws-sam/`. Jeśli `sam build` zgłasza „Odmowa dostępu”, usuń katalog `.aws-sam` i uruchom build ponownie.
 
 ## 10. Wdrożenie
 
-> ⚠️ Na razie **nic nie jest wdrożone**. Poniższe kroki wykonujemy dopiero po akceptacji.
+> ✅ Wdrożone 2026-12-05. Outputy: `ApiUrl` = `https://be32xj5kvd.execute-api.eu-central-1.amazonaws.com`, `FrontendUrl` = `https://dqcotuzsvdnlg.cloudfront.net`.
+>
+> Aktualizacja po zmianach w kodzie: `sam build && sam deploy --parameter-overrides BudgetAlertEmail=<mail>`, a dla frontendu `bash scripts/deploy-frontend.sh`.
+>
+> Usunięcie: `sam delete`. Tabela `Favorites` i bucket frontendu mają `Retain`, więc zostają i trzeba je usunąć ręcznie.
 
 Wymagania: AWS CLI v2, AWS SAM CLI, Python 3.12, konto OpenWeatherMap.
 
