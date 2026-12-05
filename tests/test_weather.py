@@ -30,13 +30,15 @@ def _forecast():
 
 
 def _geo():
-    return [
-        {"name": "Washington", "local_names": {"pl": "Waszyngton", "en": "Washington"},
-         "lat": 38.8950368, "lon": -77.0365427, "country": "US", "state": "District of Columbia"},
-        {"name": "Washington", "local_names": {"en": "Washington"},
-         "lat": 38.8950001, "lon": -77.0365002, "country": "US", "state": "District of Columbia"},  # duplikat
-        {"name": "Washington", "lat": 54.9, "lon": -1.52, "country": "GB", "state": "England"},
-    ]
+    # format Open-Meteo Geocoding API (language=pl)
+    return {"results": [
+        {"name": "Waszyngton", "latitude": 38.89511, "longitude": -77.03637, "country_code": "US",
+         "admin1": "Dystrykt Kolumbii", "population": 689545},
+        {"name": "Waszyngton", "latitude": 38.8951, "longitude": -77.0364, "country_code": "US",
+         "admin1": "Dystrykt Kolumbii"},                                    # duplikat
+        {"name": "Washington", "latitude": 54.9, "longitude": -1.52, "country_code": "GB", "admin1": "Anglia"},
+        {"name": "Bez wspolrzednych", "country_code": "PL"},                # pominiety
+    ]}
 
 
 class FakeOWM:
@@ -53,7 +55,7 @@ class FakeOWM:
             raise urllib.error.URLError("no route")
         if self.error_code:
             raise urllib.error.HTTPError(url, self.error_code, "err", {}, io.BytesIO(b"{}"))
-        if "geo/1.0/direct" in url:
+        if "geocoding-api.open-meteo.com" in url:
             body = _geo()
         elif "/weather?" in url:
             body = _current()
@@ -176,14 +178,22 @@ def test_cities(weather, owm):
     assert r["statusCode"] == 200
     cities = json.loads(r["body"])["cities"]
     assert [(c["name"], c["country"]) for c in cities] == [("Waszyngton", "US"), ("Washington", "GB")]
-    assert cities[0] == {"name": "Waszyngton", "originalName": "Washington", "state": "District of Columbia",
-                         "country": "US", "lat": 38.9, "lon": -77.04}
-    assert "geo/1.0/direct" in owm.calls[0] and "limit=5" in owm.calls[0]
+    assert cities[0] == {"name": "Waszyngton", "state": "Dystrykt Kolumbii", "country": "US",
+                         "population": 689545, "lat": 38.9, "lon": -77.04}
+    assert "name=Waszyng" in owm.calls[0] and "language=pl" in owm.calls[0]
+    assert "appid" not in owm.calls[0]                     # klucz OWM nie wycieka do Open-Meteo
     assert weather.lambda_handler(ev, None)["headers"]["X-Cache"] == "HIT"
     assert len(owm.calls) == 1
 
 
-@pytest.mark.parametrize("q", [None, "", "W"])
+def test_cities_no_results(weather, monkeypatch):
+    import io
+    monkeypatch.setattr(weather.urllib.request, "urlopen", lambda url, timeout=None: io.BytesIO(b'{"generationtime_ms":0.1}'))
+    r = weather.lambda_handler({"routeKey": "GET /cities", "queryStringParameters": {"q": "Xyzzyq"}}, None)
+    assert json.loads(r["body"]) == {"cities": []}
+
+
+@pytest.mark.parametrize("q", [None, "", "W", "Wa"])
 def test_cities_too_short(weather, owm, q):
     r = weather.lambda_handler({"routeKey": "GET /cities", "queryStringParameters": {"q": q} if q is not None else None}, None)
     assert (r["statusCode"], json.loads(r["body"])) == (200, {"cities": []})

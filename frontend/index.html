@@ -15,7 +15,7 @@
     <form id="search-form" class="search" role="search" autocomplete="off">
       <div class="combo">
         <label for="city-input" class="visually-hidden">Nazwa miasta</label>
-        <input id="city-input" name="city" type="search" placeholder="Wpisz miasto, np. Waszyngton" maxlength="85" required
+        <input id="city-input" name="city" type="search" placeholder="Wpisz miasto (min. 3 litery), np. Katowice" maxlength="85" required
                role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions" spellcheck="false">
         <ul id="suggestions" class="suggestions" role="listbox" aria-label="Podpowiedzi miast" hidden></ul>
       </div>
@@ -73,7 +73,9 @@
   </main>
 
   <footer class="footer muted small">
-    Dane: <a href="https://openweathermap.org/" rel="noopener" target="_blank">OpenWeatherMap</a> ·
+    Pogoda: <a href="https://openweathermap.org/" rel="noopener" target="_blank">OpenWeatherMap</a> ·
+    wyszukiwarka miast: <a href="https://open-meteo.com/" rel="noopener" target="_blank">Open-Meteo</a> /
+    <a href="https://www.geonames.org/" rel="noopener" target="_blank">GeoNames</a> (CC BY 4.0) ·
     czas: Europe/Warsaw · projekt WSB
   </footer>
 

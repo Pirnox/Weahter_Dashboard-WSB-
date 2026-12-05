@@ -2,9 +2,11 @@
 # Wdraza frontend: generuje config.js z outputu ApiUrl, synchronizuje S3, invaliduje CloudFront.
 # Uzycie: scripts/deploy-frontend.sh [nazwa-stacka]   (domyslnie weather-dashboard)
 set -euo pipefail
+export MSYS_NO_PATHCONV=1   # Git Bash: nie zamieniaj "/*" na sciezke Windows
 STACK="${1:-weather-dashboard}"
 REGION="${AWS_REGION:-eu-central-1}"
-DIR="$(cd "$(dirname "$0")/.." && pwd)/frontend"
+# pwd -W (Git Bash) daje sciezke C:/... zrozumiala dla aws.exe; na Linux/macOS zwykle pwd
+DIR="$(cd "$(dirname "$0")/.." && (pwd -W 2>/dev/null || pwd))/frontend"
 
 out() {
   aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \

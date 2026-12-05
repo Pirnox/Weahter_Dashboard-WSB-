@@ -1,7 +1,9 @@
 """Lambda `weather`:
   GET /weather?lat=<..>&lon=<..>   (zalecane - jednoznaczne, z podpowiedzi)
   GET /weather?city=<nazwa>        (fallback - pierwsze trafienie OWM)
-  GET /cities?q=<prefiks>          (podpowiedzi miast - OWM Geocoding API, cache 24 h)
+  GET /cities?q=<prefiks>          (podpowiedzi miast - Open-Meteo Geocoding API, cache 24 h)
+
+Podpowiedzi z Open-Meteo, bo OWM Geocoding szuka tylko pelnych nazw ("Katow" -> nic) - README D11.
 
 Przeplyw (README, sekcja 5):
   1. walidacja parametru `city`,
@@ -34,8 +36,10 @@ OWM_TIMEOUT_SECONDS = 4
 DISPLAY_TZ = ZoneInfo("Europe/Warsaw")
 HOURLY_POINTS = 8   # 8 x 3 h = cala doba (README D3)
 DAILY_DAYS = 5
+GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
 GEO_LIMIT = 5
-GEO_MIN_LEN = 2
+GEO_FETCH = 10      # pobieramy wiecej, po deduplikacji zostaje GEO_LIMIT
+GEO_MIN_LEN = 3     # Open-Meteo: 2 znaki = tylko dokladne nazwy, od 3 wyszukiwanie po fragmencie
 
 # Litery (dowolny alfabet), spacje, myslnik, apostrof, kropka; opcjonalnie ",KK" (kod kraju).
 CITY_RE = re.compile(r"^[^\W\d_](?:[^\W\d_]|[\s\-'.])*(?:,\s*[A-Za-z]{2})?$")
@@ -184,19 +188,40 @@ def fetch_weather(query: dict) -> dict:
     return build_payload(current, forecast)
 
 
+def _geo_get(q: str) -> dict:
+    url = GEO_URL + "?" + urllib.parse.urlencode({"name": q, "count": GEO_FETCH, "language": "pl", "format": "json"})
+    started = time.perf_counter()
+    try:
+        with urllib.request.urlopen(url, timeout=OWM_TIMEOUT_SECONDS) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        _log(logging.WARNING, "geo_http_error", status=exc.code)
+        if exc.code == 429:
+            raise ApiError(429, "rate_limited", "Zbyt wiele zapytań o podpowiedzi. Spróbuj za chwilę.") from exc
+        raise ApiError(502, "upstream_error", "Podpowiedzi miast są chwilowo niedostępne.") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        _log(logging.WARNING, "geo_unreachable", error=str(exc))
+        raise ApiError(504, "upstream_timeout", "Serwis podpowiedzi nie odpowiada.") from exc
+    finally:
+        _log(logging.INFO, "geo_call", ms=round((time.perf_counter() - started) * 1000))
+
+
 def geocode(q: str) -> list[dict]:
-    """Podpowiedzi miast: nazwa PL (jesli jest), region, kraj, wspolrzedne. Bez duplikatow."""
-    raw = _owm_get("geo/1.0/direct", {"q": q, "limit": GEO_LIMIT})
+    """Podpowiedzi miast (Open-Meteo, language=pl): nazwa PL, region PL, kod kraju, wspolrzedne.
+    Kolejnosc z Open-Meteo (trafnosc + populacja). Bez duplikatow (te same wsp. lub nazwa+region+kraj)."""
     out, seen = [], set()
-    for g in raw if isinstance(raw, list) else []:
-        lat, lon = round(g["lat"], 2), round(g["lon"], 2)
-        local = (g.get("local_names") or {}).get("pl") or g.get("name")
-        dedup = (local.casefold(), g.get("country"), g.get("state"))
+    for g in _geo_get(q).get("results") or []:
+        if g.get("latitude") is None or g.get("longitude") is None or not g.get("name"):
+            continue
+        lat, lon = round(g["latitude"], 2), round(g["longitude"], 2)
+        dedup = (g["name"].casefold(), g.get("country_code"), g.get("admin1"))
         if (lat, lon) in seen or dedup in seen:
             continue
         seen.update({(lat, lon), dedup})
-        out.append({"name": local, "originalName": g.get("name"), "state": g.get("state"),
-                    "country": g.get("country"), "lat": lat, "lon": lon})
+        out.append({"name": g["name"], "state": g.get("admin1"), "country": g.get("country_code"),
+                    "population": g.get("population"), "lat": lat, "lon": lon})
+        if len(out) == GEO_LIMIT:
+            break
     return out
 
 
@@ -300,7 +325,8 @@ def handle_cities(params: dict) -> dict:
     if q is None or len(q.strip()) < GEO_MIN_LEN:
         return _response(200, {"cities": []})
     q = validate_city(q)
-    key, now = "geo#" + q.casefold(), int(time.time())
+    # "geo2#": wersja zrodla danych (Open-Meteo); zmiana zrodla/formatu = nowy prefiks -> stary cache ignorowany
+    key, now = "geo2#" + q.casefold(), int(time.time())
     cities = read_cache(key, now)
     hit = cities is not None
     if not hit:

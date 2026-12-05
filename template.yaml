@@ -29,7 +29,7 @@ Parameters:
   BudgetAlertEmail:
     Type: String
     AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
-    Description: Adres e-mail na alerty budzetowe (5 USD / miesiac).
+    Description: Adres e-mail na alerty budzetowe (1 / 5 / 10 USD miesiecznie).
   DevAllowedOrigin:
     Type: String
     Default: http://localhost:8080
@@ -324,28 +324,47 @@ Resources:
   # ---------- Koszty ----------
   MonthlyBudget:
     Type: AWS::Budgets::Budget
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: alerty e-mail przy faktycznym koszcie 1/5/10 USD + prognoza > 10 USD; tylko powiadamia, niczego nie wylacza
     Properties:
       Budget:
         BudgetName: !Sub "${AWS::StackName}-monthly"
         BudgetType: COST
         TimeUnit: MONTHLY
         BudgetLimit:
-          Amount: 5
+          Amount: 10
           Unit: USD
       NotificationsWithSubscribers:
         - Notification:
             NotificationType: ACTUAL
             ComparisonOperator: GREATER_THAN
-            Threshold: 80
-            ThresholdType: PERCENTAGE
+            Threshold: 1
+            ThresholdType: ABSOLUTE_VALUE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 5
+            ThresholdType: ABSOLUTE_VALUE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 10
+            ThresholdType: ABSOLUTE_VALUE
           Subscribers:
             - SubscriptionType: EMAIL
               Address: !Ref BudgetAlertEmail
         - Notification:
             NotificationType: FORECASTED
             ComparisonOperator: GREATER_THAN
-            Threshold: 100
-            ThresholdType: PERCENTAGE
+            Threshold: 10
+            ThresholdType: ABSOLUTE_VALUE
           Subscribers:
             - SubscriptionType: EMAIL
               Address: !Ref BudgetAlertEmail
