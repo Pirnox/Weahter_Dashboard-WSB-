@@ -60,7 +60,11 @@ Projekt zaliczeniowy (WSB): bezserwerowy dashboard pogodowy na AWS.
 - [x] Pulpit ulubionych miast: `GET /favorites` → karta z pogodą dla każdego miasta, dodawanie i usuwanie (F6)
 - [x] Komunikaty błędów: nieznane miasto, brak połączenia (offline / timeout 10 s), limit API (F5)
 - [x] Bezpieczeństwo: dane wstawiane wyłącznie przez `textContent`, nagłówek CSP
-- [x] Tryb ciemny (`prefers-color-scheme`), responsywność, obsługa klawiatury
+- [x] Motyw jasny / ciemny: automatycznie wg systemu albo ręcznie (przełącznik Auto / Jasny / Ciemny, zapamiętywany w `localStorage`, bez mignięcia przy ładowaniu: `theme-init.js`)
+- [x] Brak pustych danych: animowana ikona ładowania i szkielety (skeleton) zamiast pustych pól; przy zmianie miasta stare dane zostają do czasu przyjścia nowych
+- [x] Animacje: ikony pogody (SVG), tło nieba zależne od pogody i pory dnia (słońce, gwiazdy, chmury, deszcz, burza, śnieg, mgła), płynne przewijanie, wjazd sekcji przy przewijaniu, rysowany wykres temperatury
+- [x] Działa bez akceleracji GPU: animowane są tylko `transform` / `opacity` (bez `blur` i `backdrop-filter`), mniej cząsteczek na słabym sprzęcie lub przy niskim FPS (tryb lite), pauza animacji na ukrytej karcie
+- [x] Przełącznik animacji Auto / Wł. / Wył. (Auto respektuje systemowe „ogranicz ruch”), responsywność, obsługa klawiatury
 - [x] Domyślne miasto przy pierwszej wizycie: Warszawa (zmiana: `defaultPlace` w `config.js`); przy kolejnych wizytach ostatnio oglądane miasto
 - [x] `config.js` z adresem API generowany z outputów stacka (`scripts/deploy-frontend.sh`)
 - [x] Skrypt wdrożenia: `aws s3 sync` + invalidacja CloudFront
@@ -182,6 +186,8 @@ Nie ma kosztów jednorazowych. Plan OpenWeatherMap jest darmowy i nie planujemy 
 └── frontend/
     ├── index.html
     ├── styles.css
+    ├── theme-init.js             # motyw i tryb animacji ustawiane przed renderem
+    ├── icons.js                  # animowane ikony pogody (SVG) i tło nieba
     ├── app.js
     └── config.example.js         # wzór; config.js jest generowany (gitignore)
 ```
