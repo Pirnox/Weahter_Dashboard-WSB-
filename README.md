@@ -28,6 +28,7 @@ Projekt zaliczeniowy (WSB): bezserwerowy dashboard pogodowy na AWS.
 - [x] Uprawnienie do odczytu tylko jednego parametru SSM z kluczem OWM
 - [x] S3 (prywatny, szyfrowany, wersjonowany) + CloudFront z OAC, HTTPS, nagłówki bezpieczeństwa
 - [x] Grupy logów CloudWatch z retencją 14 dni
+- [x] Przełącznik `AppEnabled` (wyłącza CloudFront i blokuje API bez utraty adresu ani danych), patrz sekcja 10
 - [x] AWS Budget: alerty e-mail przy faktycznym koszcie 1 / 5 / 10 USD oraz prognozie > 10 USD
 - [x] Walidacja szablonu: `cfn-lint` 1.61.0 i `sam validate --lint` bez błędów
 - [x] Instalacja AWS SAM CLI 1.174.1 i logowanie do AWS
@@ -158,6 +159,7 @@ Nie ma kosztów jednorazowych. Plan OpenWeatherMap jest darmowy i nie planujemy 
 | D9 | Uprawnienia zespołu | Grupa `projekt` ma `PowerUserAccess`, który nie obejmuje IAM, a `sam deploy` tworzy role dla Lambd. Dodatkowa policy pozwala zarządzać tylko rolami `weather-dashboard-*` i przekazywać je wyłącznie do Lambdy. |
 | D11 | Podpowiedzi i jednoznaczność miast | Wiele miast ma tę samą nazwę (Springfield, Waszyngton). Podpowiedzi pochodzą z **Open-Meteo Geocoding API** (darmowe do użytku niekomercyjnego, bez klucza, dane GeoNames CC BY 4.0). Geocoding OWM szuka tylko pełnych nazw (`Katow` → „Kąty”), więc nie nadaje się do autouzupełniania. Zapytanie leci od 3 znaków, po 300 ms przerwy w pisaniu, a wyniki są w cache 24 h. Po wybraniu podpowiedzi pogodę z OWM pobieramy po współrzędnych (zaokrąglonych do 0,01°). Enter bez wyboru bierze pierwsze trafienie. |
 | D12 | Ryzyko uprawnień zespołu | Policy D9 pozwala tworzyć role `weather-dashboard-*` z dowolną treścią, więc członek grupy `projekt` mógłby teoretycznie nadać sobie szersze uprawnienia (np. przez Lambdę z rozbudowaną rolą). Przy zaufanym, 3-osobowym zespole na czas zajęć ryzyko jest akceptowalne. Pełna blokada wymagałaby *permissions boundary* dla ról stacka. |
+| D13 | Wyłączanie aplikacji poza testami | Parametr `AppEnabled` zamiast `sam delete`. Wyłączona dystrybucja CloudFront zachowuje domenę, a usunięta nie. API blokowane limitem 0 (`429`) na poziomie API Gateway, więc nic nie dociera do Lambdy ani OWM. Koszt bezczynnego stacka i tak jest bliski $0, więc chodzi o bezpieczeństwo i limit OWM, nie o oszczędności. |
 | D10 | Strefa czasowa | Wszystkie czasy w odpowiedzi API są w ISO 8601 ze strefą `Europe/Warsaw`. Paczka `tzdata` jest dołączona do Lambdy, żeby nie zależeć od plików strefowych w systemie. |
 
 ## 7. Struktura repozytorium
@@ -307,3 +309,32 @@ bash scripts/deploy-frontend.sh
 ```
 
 Outputy stacka: `ApiUrl`, `FrontendUrl`, `FrontendBucketName`, `DistributionId`.
+
+### Włączanie i wyłączanie aplikacji (`AppEnabled`)
+
+Poza testami, poprawkami i prezentacją aplikację warto wyłączyć. Robi to jeden parametr stacka:
+
+```bash
+# wyłącz (np. po skończonych testach)
+sam deploy --parameter-overrides BudgetAlertEmail=<mail> AppEnabled=false
+
+# włącz (np. przed prezentacją, z zapasem ok. 10-15 min)
+sam deploy --parameter-overrides BudgetAlertEmail=<mail> AppEnabled=true
+```
+
+| | `AppEnabled=true` (domyślnie) | `AppEnabled=false` |
+|---|---|---|
+| Strona (CloudFront) | działa | dystrybucja wyłączona, strona nie odpowiada |
+| Adres `https://dqcotuzsvdnlg.cloudfront.net` | – | **zostaje ten sam** po ponownym włączeniu |
+| API | limit 10 req/s (burst 20) | limit 0: każde zapytanie dostaje `429`, Lambda i OWM nie są wywoływane |
+| Dane (ulubione, cache), klucz w SSM, logi | bez zmian | bez zmian |
+| Koszt | ok. $0 przy ruchu demo | $0 |
+
+Dlaczego wyłączamy też API, a nie tylko CloudFront: adres API jest publiczny (widać go w `config.js`), więc samo wyłączenie strony nie blokuje zapytań do API ani zużywania limitu OWM.
+
+> ⚠️ **Uwaga dla zespołu:** `sam deploy` bez `AppEnabled=...` ustawia wartość domyślną `true`, czyli **włącza aplikację**. Przy deployu poprawek w okresie, gdy aplikacja ma być wyłączona, dopisuj `AppEnabled=false`.
+>
+> Zmiana w CloudFront propaguje się kilka minut (status dystrybucji `Deploying` → `Deployed`). Stan sprawdzisz poleceniem:
+> `aws cloudfront get-distribution --id E1JO4JTWLBA3AO --query "Distribution.[Status,DistributionConfig.Enabled]"`
+
+**Nie używaj `sam delete` do „pauzowania”.** Po ponownym deployu CloudFront nada **nowy adres**, a stary link (np. podany prowadzącemu) przestanie działać.
