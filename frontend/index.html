@@ -1,73 +1,170 @@
 <!DOCTYPE html>
-<html lang="pl">
+<html lang="pl" data-theme="light">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://openweathermap.org data:; connect-src 'self' https://*.execute-api.eu-central-1.amazonaws.com http://localhost:8081; base-uri 'none'; form-action 'self'">
-  <title>Weather Dashboard</title>
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://*.execute-api.eu-central-1.amazonaws.com http://localhost:8081; base-uri 'none'; form-action 'self'">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#4f8fdc">
+  <title>Pogoda · Weather Dashboard</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%9B%85%3C/text%3E%3C/svg%3E">
+  <!-- motyw ustawiany przed renderem (bez migniecia) -->
+  <script src="theme-init.js"></script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <h1 class="brand">Weather&nbsp;Dashboard</h1>
-    <form id="search-form" class="search" role="search" autocomplete="off">
-      <div class="combo">
-        <label for="city-input" class="visually-hidden">Nazwa miasta</label>
-        <input id="city-input" name="city" type="search" placeholder="Wpisz miasto (min. 3 litery), np. Katowice" maxlength="85" required
-               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions" spellcheck="false">
-        <ul id="suggestions" class="suggestions" role="listbox" aria-label="Podpowiedzi miast" hidden></ul>
+  <div id="sky" class="sky" aria-hidden="true"></div>
+
+  <header class="topbar" id="topbar">
+    <div class="topbar__inner">
+      <a class="brand" href="#now" aria-label="Pogoda - początek strony">
+        <svg class="brand__logo wi" viewBox="0 0 64 64" aria-hidden="true">
+          <g transform="translate(-2 -4) scale(0.72)"><g class="wi-rays"><line x1="48" y1="32" x2="54" y2="32"/><line x1="43.3" y1="43.3" x2="47.6" y2="47.6"/><line x1="32" y1="48" x2="32" y2="54"/><line x1="20.7" y1="43.3" x2="16.4" y2="47.6"/><line x1="16" y1="32" x2="10" y2="32"/><line x1="20.7" y1="20.7" x2="16.4" y2="16.4"/><line x1="32" y1="16" x2="32" y2="10"/><line x1="43.3" y1="20.7" x2="47.6" y2="16.4"/></g><circle class="wi-sun" cx="32" cy="32" r="11"/></g>
+          <g transform="translate(5 5) scale(0.86)"><path class="wi-cloud" d="M18 46a10 10 0 0 1 0-20 14 14 0 0 1 26.5-4 11 11 0 0 1 1.5 24z"/></g>
+        </svg>
+        <span class="brand__name">Pogoda</span>
+      </a>
+
+      <form id="search-form" class="search" role="search" autocomplete="off">
+        <div class="combo">
+          <svg class="combo__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>
+          <label for="city-input" class="visually-hidden">Nazwa miasta</label>
+          <input id="city-input" name="city" type="search" placeholder="Szukaj miasta…" maxlength="85" required
+                 role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions" spellcheck="false">
+          <ul id="suggestions" class="suggestions" role="listbox" aria-label="Podpowiedzi miast" hidden></ul>
+        </div>
+        <button type="submit" id="search-btn" class="btn btn--primary">
+          <span class="btn__label">Szukaj</span><span class="spinner" aria-hidden="true"></span>
+        </button>
+      </form>
+
+      <button type="button" id="motion-toggle" class="motion-btn" aria-label="Animacje">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path class="sparkle-1" d="M10 3l1.6 4.4L16 9l-4.4 1.6L10 15l-1.6-4.4L4 9l4.4-1.6z"/>
+          <path d="M18 13l.8 2.2 2.2.8-2.2.8L18 19l-.8-2.2-2.2-.8 2.2-.8z"/>
+          <line class="slash" x1="3" y1="21" x2="21" y2="3"/>
+        </svg>
+        <span class="motion-btn__badge" id="motion-badge">A</span>
+      </button>
+
+      <div class="theme-switch" role="group" aria-label="Motyw kolorystyczny">
+        <span class="theme-switch__thumb" aria-hidden="true"></span>
+        <button type="button" data-theme-choice="auto" title="Motyw systemowy" aria-label="Motyw systemowy">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+        </button>
+        <button type="button" data-theme-choice="light" title="Motyw jasny" aria-label="Motyw jasny">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+        <button type="button" data-theme-choice="dark" title="Motyw ciemny" aria-label="Motyw ciemny">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg>
+        </button>
       </div>
-      <button type="submit" id="search-btn">Szukaj</button>
-    </form>
+    </div>
+
+    <nav class="section-nav" aria-label="Sekcje strony">
+      <a href="#now" data-nav="now">Teraz</a>
+      <a href="#hourly-section" data-nav="hourly-section">24 godziny</a>
+      <a href="#daily-section" data-nav="daily-section">5 dni</a>
+      <a href="#favorites-section" data-nav="favorites-section">Ulubione</a>
+    </nav>
   </header>
 
   <main>
-    <div id="alert" class="alert" role="alert" hidden></div>
-
-    <section id="weather" class="weather" hidden aria-live="polite">
-      <article class="card current">
-        <div class="current-head">
-          <div>
-            <h2 id="cur-city"></h2>
-            <p id="cur-time" class="muted"></p>
+    <!-- ======================= TERAZ ======================= -->
+    <section id="now" class="section">
+      <article id="hero" class="card hero is-loading" aria-live="polite" aria-busy="true">
+        <div class="hero__state hero__loading">
+          <div class="loader" id="hero-loader"></div>
+          <p class="loader__text">Pobieram pogodę…</p>
+          <div class="skeleton-lines" aria-hidden="true">
+            <span class="skeleton sk-title"></span>
+            <span class="skeleton sk-big"></span>
+            <span class="skeleton sk-line"></span>
           </div>
-          <button id="fav-toggle" type="button" class="fav-btn" aria-pressed="false">☆ Dodaj do ulubionych</button>
         </div>
-        <div class="current-body">
-          <img id="cur-icon" alt="" width="100" height="100">
-          <div>
-            <p class="temp"><span id="cur-temp"></span>°C</p>
-            <p id="cur-desc" class="desc"></p>
+
+        <div class="hero__state hero__error" hidden>
+          <div class="hero__error-icon" id="hero-error-icon"></div>
+          <h2>Ups, nie udało się</h2>
+          <p id="hero-error-msg" class="muted"></p>
+          <button type="button" id="hero-retry" class="btn btn--primary">Spróbuj ponownie</button>
+        </div>
+
+        <div class="hero__state hero__content" hidden>
+          <div class="hero__top">
+            <div class="hero__main">
+              <h1 id="cur-city" class="hero__city"></h1>
+              <p id="cur-time" class="muted"></p>
+              <div class="hero__temp"><span id="cur-temp" class="temp-big">0</span><span class="temp-unit">°C</span></div>
+              <p id="cur-desc" class="hero__desc"></p>
+              <p id="cur-range" class="muted"></p>
+            </div>
+            <div class="hero__icon" id="cur-icon"></div>
           </div>
+
           <dl class="stats">
-            <div><dt>Odczuwalna</dt><dd id="cur-feels"></dd></div>
-            <div><dt>Wilgotność</dt><dd id="cur-humidity"></dd></div>
-            <div><dt>Ciśnienie</dt><dd id="cur-pressure"></dd></div>
-            <div><dt>Wiatr</dt><dd id="cur-wind"></dd></div>
+            <div class="stat">
+              <svg class="stat__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/></svg>
+              <dt>Odczuwalna</dt><dd id="cur-feels"></dd>
+            </div>
+            <div class="stat">
+              <svg class="stat__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3s6 6.4 6 11a6 6 0 0 1-12 0c0-4.6 6-11 6-11z"/></svg>
+              <dt>Wilgotność</dt><dd id="cur-humidity"></dd>
+            </div>
+            <div class="stat">
+              <svg class="stat__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 17a9 9 0 1 1 15 0"/><line x1="12" y1="13" x2="15.5" y2="8.5"/></svg>
+              <dt>Ciśnienie</dt><dd id="cur-pressure"></dd>
+            </div>
+            <div class="stat">
+              <svg class="stat__icon stat__wind" id="cur-wind-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M12 3l-5 6M12 3l5 6"/></svg>
+              <dt>Wiatr</dt><dd id="cur-wind"></dd>
+            </div>
           </dl>
+
+          <div class="hero__footer">
+            <p id="cur-meta" class="muted small"></p>
+            <button id="fav-toggle" type="button" class="btn btn--ghost fav-btn" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>
+              <span class="fav-btn__label">Dodaj do ulubionych</span>
+            </button>
+          </div>
         </div>
-        <p id="cur-meta" class="muted small"></p>
-      </article>
-
-      <article class="card">
-        <h3>Najbliższe 24 godziny <span class="muted small">(co 3 h)</span></h3>
-        <ol id="hourly" class="hourly"></ol>
-      </article>
-
-      <article class="card">
-        <h3>Prognoza na 5 dni</h3>
-        <ol id="daily" class="daily"></ol>
       </article>
     </section>
 
-    <section class="favorites">
-      <div class="section-head">
-        <h2>Ulubione miasta</h2>
-        <button id="fav-refresh" type="button" class="link-btn">Odśwież</button>
+    <!-- ======================= 24 h ======================= -->
+    <section id="hourly-section" class="section">
+      <h2 class="section__title" data-reveal>Najbliższe 24 godziny <span class="muted small">co 3 godziny</span></h2>
+      <div class="card hourly-card" data-reveal>
+        <div class="hourly-scroll">
+          <div class="hourly-track" id="hourly"></div>
+        </div>
       </div>
-      <p id="fav-empty" class="muted">Brak ulubionych miast. Wyszukaj miasto i kliknij „Dodaj do ulubionych”.</p>
+    </section>
+
+    <!-- ======================= 5 dni ======================= -->
+    <section id="daily-section" class="section">
+      <h2 class="section__title" data-reveal>Prognoza na 5 dni</h2>
+      <div class="card" data-reveal>
+        <ol id="daily" class="daily"></ol>
+      </div>
+    </section>
+
+    <!-- ======================= Ulubione ======================= -->
+    <section id="favorites-section" class="section">
+      <div class="section__head" data-reveal>
+        <h2 class="section__title">Ulubione miasta</h2>
+        <button id="fav-refresh" type="button" class="btn btn--ghost btn--small">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+          Odśwież
+        </button>
+      </div>
+      <div id="fav-empty" class="card empty" data-reveal hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>
+        <p>Nie masz jeszcze ulubionych miast.</p>
+        <p class="muted small">Wyszukaj miasto i kliknij „Dodaj do ulubionych”.</p>
+      </div>
       <ul id="fav-grid" class="fav-grid"></ul>
     </section>
   </main>
@@ -79,7 +176,10 @@
     czas: Europe/Warsaw · projekt WSB
   </footer>
 
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
   <script src="config.js"></script>
+  <script src="icons.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
