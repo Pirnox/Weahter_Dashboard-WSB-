@@ -1,0 +1,21 @@
+# Konfiguracja AWS SAM CLI. Adres e-mail do alertow budzetowych NIE jest tu zapisany
+# (repo jest publiczne) - podawaj go przy deployu:
+#   sam deploy --parameter-overrides BudgetAlertEmail=twoj@mail.pl
+version = 0.1
+
+[default.global.parameters]
+stack_name = "weather-dashboard"
+region = "eu-central-1"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+s3_prefix = "weather-dashboard"

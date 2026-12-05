@@ -1,0 +1,21 @@
+# AWS SAM
+.aws-sam/
+samconfig.local.toml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+
+# Frontend - generowany przy deployu z outputu stacka
+frontend/config.js
+
+# Edytory / system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env

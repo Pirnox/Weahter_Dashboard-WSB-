@@ -1,1 +1,298 @@
-# Weahter_Dashboard-WSB-
+# Weather Dashboard
+
+Projekt zaliczeniowy (WSB): bezserwerowy dashboard pogodowy na AWS.
+
+## Status realizacji
+
+| Etap | Zakres | Status |
+|------|--------|--------|
+| **1. Infra** | `template.yaml` (AWS SAM), budżet, SSM, konfiguracja wdrożenia | 🟡 Szablon zwalidowany i zbudowany, czeka na pierwszy deploy |
+| **2. Backend** | Lambdy `weather` i `favorites` (Python 3.12), testy | 🟡 Kod i testy gotowe (53/53 ✅), czeka na test z prawdziwym OWM po deployu |
+| **3. Frontend** | HTML/CSS/JS w S3 + CloudFront | 🟡 Gotowy i sprawdzony na lokalnym mock API, czeka na deploy |
+
+> Ostatnia aktualizacja: 2026-12-05
+
+---
+
+## Plan realizacji
+
+### Etap 1: Infra
+
+- [x] Struktura repozytorium (`template.yaml`, `samconfig.toml`, `backend/`, `frontend/`, `.gitignore`)
+- [x] DynamoDB `WeatherCacheTable`: klucz `cacheKey`, TTL na atrybucie `expiresAt`, on-demand
+- [x] DynamoDB `FavoritesTable`: klucz `clientId` + `city`, on-demand, `Retain`
+- [x] HTTP API: trasy `GET /weather`, `GET/POST /favorites`, `DELETE /favorites/{city}`, CORS, throttling (10 req/s, burst 20), access logi
+- [x] Lambdy `WeatherFunction` i `FavoritesFunction` (Python 3.12, arm64) z uprawnieniami least-privilege
+- [x] Uprawnienie do odczytu tylko jednego parametru SSM z kluczem OWM
+- [x] S3 (prywatny, szyfrowany, wersjonowany) + CloudFront z OAC, HTTPS, nagłówki bezpieczeństwa
+- [x] Grupy logów CloudWatch z retencją 14 dni
+- [x] AWS Budget 5 USD/mies.: alert e-mail przy 80% faktycznych i 100% prognozowanych kosztów
+- [x] Walidacja szablonu: `cfn-lint` 1.61.0 i `sam validate --lint` bez błędów
+- [x] Instalacja AWS SAM CLI 1.174.1 i logowanie do AWS
+- [x] `sam build` przechodzi
+- [x] Policy IAM dla grupy `projekt`, żeby zespół mógł deployować (`infra/iam/team-sam-deploy-policy.json`)
+- [ ] Podpięcie tej policy do grupy `projekt` (czeka na decyzję)
+- [ ] Utworzenie parametru SSM z kluczem OpenWeatherMap
+- [ ] Pierwszy `sam deploy`
+- [ ] Weryfikacja: outputy stacka, budżet widoczny w konsoli
+
+### Etap 2: Backend
+
+- [x] `weather`: walidacja `city`, cache-aside w DynamoDB (10 min), klucz z SSM trzymany w pamięci kontenera Lambdy
+- [x] `weather`: wywołania OWM `/data/2.5/weather` + `/data/2.5/forecast` (po ID miasta), uproszczony JSON (F2, F3, F4)
+- [x] `weather`: mapowanie błędów: 404 nieznane miasto, 429 limit API, 502/504 błąd/timeout OWM (F5)
+- [x] `favorites`: lista, dodawanie, usuwanie miast dla nagłówka `X-Client-Id`, walidacja wejścia, limit 20 miast
+- [x] Logowanie strukturalne (JSON) do CloudWatch
+- [x] `weather`: `GET /cities?q=`: podpowiedzi miast z OWM Geocoding API (polskie nazwy, region, kraj), cache 24 h
+- [x] `weather`: pogoda po współrzędnych (`?lat=&lon=`), jednoznaczna dla miast o tej samej nazwie
+- [x] `favorites`: ulubione zapamiętują współrzędne, usuwanie po `id`
+- [x] Testy jednostkowe: pytest + moto (DynamoDB, SSM), OWM mockowane (53 testy)
+- [ ] Test end-to-end na wdrożonym API z prawdziwym kluczem OWM
+- [ ] Pomiar czasów odpowiedzi (N1) z access logów API
+
+### Etap 3: Frontend
+
+- [x] Wyszukiwarka miasta z podpowiedziami w trakcie pisania (miasta z całego świata, flaga i nazwa kraju po polsku, obsługa klawiatury) + karta bieżącej pogody (F1, F2)
+- [x] Prognoza 5-dniowa (F3) i godzinowa na cały dzień (F4), czas w strefie Europe/Warsaw
+- [x] Pulpit ulubionych miast: `GET /favorites` → karta z pogodą dla każdego miasta, dodawanie i usuwanie (F6)
+- [x] Komunikaty błędów: nieznane miasto, brak połączenia (offline / timeout 10 s), limit API (F5)
+- [x] Bezpieczeństwo: dane wstawiane wyłącznie przez `textContent`, nagłówek CSP
+- [x] Tryb ciemny (`prefers-color-scheme`), responsywność, obsługa klawiatury
+- [x] Domyślne miasto przy pierwszej wizycie: Warszawa (zmiana: `defaultPlace` w `config.js`); przy kolejnych wizytach ostatnio oglądane miasto
+- [x] `config.js` z adresem API generowany z outputów stacka (`scripts/deploy-frontend.sh`)
+- [x] Skrypt wdrożenia: `aws s3 sync` + invalidacja CloudFront
+- [x] Lokalny mock API (`scripts/mock_api.py`) do pracy bez AWS
+- [ ] Test na wdrożonym środowisku (CloudFront + prawdziwe API)
+
+---
+
+## 1. Architektura
+
+Aplikacja jest bezserwerowa i działa na AWS w regionie **eu-central-1 (Frankfurt)**. Składa się z czterech elementów:
+
+| Element | Usługi |
+|---------|--------|
+| **Frontend** | HTML, CSS i JavaScript w Amazon S3, dostępne przez Amazon CloudFront (HTTPS) |
+| **API** | Amazon API Gateway (HTTP API) i dwie funkcje AWS Lambda w Pythonie 3.12: `weather` oraz `favorites` |
+| **Baza danych** | Amazon DynamoDB, dwie tabele: `WeatherCache` (odpowiedzi z API, wygasają po 10 minutach) oraz `Favorites` (ulubione miasta) |
+| **Konfiguracja i logi** | Klucz OpenWeatherMap w AWS Systems Manager Parameter Store (SecureString), logi w Amazon CloudWatch |
+
+```
+Przeglądarka ──HTTPS──> CloudFront ──OAC──> S3 (statyczny frontend)
+     │
+     └──HTTPS──> API Gateway (HTTP API)
+                    ├── GET  /weather?city=        ──> Lambda weather ──> DynamoDB WeatherCache
+                    │                                                 ├─> SSM (klucz OWM)
+                    │                                                 └─> OpenWeatherMap
+                    └── GET/POST/DELETE /favorites ──> Lambda favorites ──> DynamoDB Favorites
+```
+
+Całą infrastrukturę opisuje jeden plik `template.yaml` (AWS SAM). Wdraża się ją poleceniem `sam deploy`. Skonfigurowany jest budżet AWS z alertem przy 5 USD miesięcznie.
+
+## 2. Wymagania
+
+### Funkcjonalne
+
+- **F1**: wyszukiwanie pogody po nazwie miasta, z podpowiedziami w trakcie pisania (miasta z całego świata).
+- **F2**: karta bieżącej pogody: temperatura, temperatura odczuwalna, wilgotność, ciśnienie, wiatr, opis.
+- **F3**: prognoza na 5 dni.
+- **F4**: prognoza godzinowa na cały dzień.
+- **F5**: czytelne komunikaty o błędach: nieznane miasto, brak połączenia, przekroczony limit API.
+- **F6**: pulpit ulubionych miast (dodawanie, usuwanie, podgląd pogody dla każdego). *Dopisane: wynika z opisu działania i funkcji `favorites`.*
+
+### Niefunkcjonalne
+
+- **N1**: odpowiedź API do 300 ms z cache i do 2 s bez cache (wartości orientacyjne, do sprawdzenia w testach).
+- **N2**: HTTPS, klucz API wyłącznie w SSM, walidacja danych wejściowych.
+- **N3**: koszt poniżej 5 USD miesięcznie.
+- **N4**: infrastruktura jako kod (SAM), kod w repozytorium Git.
+
+## 3. Kosztorys (USD / miesiąc)
+
+| Usługa | Scenariusz demo (ok. 3 tys. żądań/mies.) | Scenariusz większy (300 tys. żądań/mies.) |
+|--------|------------------------------------------|-------------------------------------------|
+| AWS Lambda | 0 (Free Tier) | 0 (Free Tier) |
+| API Gateway | ok. 0 | ok. 0,30 |
+| DynamoDB | ok. 0 | ok. 0,50 |
+| S3 | ok. 0 | poniżej 0,10 |
+| CloudFront | 0 (Free Tier) | 0 (Free Tier) |
+| CloudWatch Logs | poniżej 0,10 | ok. 0,50 |
+| SSM Parameter Store | 0 | 0 |
+| **Razem** | **ok. 0 USD** | **ok. 1,4 USD** |
+
+Nie ma kosztów jednorazowych. Plan OpenWeatherMap jest darmowy i nie planujemy płatnych wywołań.
+
+## 4. Założenia
+
+- Platforma: AWS, region `eu-central-1`. Czas wyświetlany w strefie `Europe/Warsaw`.
+- Zespół: 3 osoby, realizacja w ramach zajęć.
+- Technologie: Python 3.12 (Lambda), HTML, CSS i JavaScript bez frameworka, AWS SAM do wdrożenia, GitHub jako repozytorium.
+- Dane pogodowe: OpenWeatherMap (plan darmowy).
+- Ruch: demonstracyjny, kilkadziesiąt zapytań dziennie.
+
+## 5. Opis działania
+
+1. Użytkownik wpisuje nazwę miasta. Frontend wywołuje `GET /weather?city=...`.
+2. Lambda `weather` sprawdza w `WeatherCache`, czy jest świeża odpowiedź (młodsza niż 10 minut). Jeśli tak, zwraca ją od razu.
+3. Jeśli nie, Lambda pobiera klucz z SSM, odpytuje OpenWeatherMap, zapisuje wynik w cache i zwraca uproszczony JSON.
+4. Frontend pokazuje kartę pogody.
+5. Pulpit pobiera `GET /favorites` i dla każdego miasta wykonuje kroki 1–4.
+6. Przy błędzie (nieznane miasto, limit API) Lambda zwraca kod i opis błędu, a frontend pokazuje komunikat. Błędy trafiają do logów CloudWatch.
+
+---
+
+## 6. Decyzje techniczne i doprecyzowania
+
+| # | Temat | Decyzja |
+|---|-------|---------|
+| D1 | Druga tabela DynamoDB | Oryginalny opis wspominał o dwóch tabelach, ale wymieniał tylko `WeatherCache`. Druga to `Favorites`, potrzebna funkcji `favorites`. |
+| D2 | Identyfikacja użytkownika dla ulubionych | Projekt nie przewiduje logowania. Frontend generuje anonimowy `clientId` (UUID w `localStorage`) i wysyła go w nagłówku `X-Client-Id`. Ulubione są przypisane do przeglądarki. |
+| D3 | Prognoza godzinowa (F4) | Darmowy plan OWM udostępnia prognozę w krokach **co 3 godziny** (`/data/2.5/forecast`, 5 dni). Prognoza „godzinowa na cały dzień” to 8 punktów po 3 h. Prawdziwie godzinowe dane wymagają płatnego One Call 3.0. |
+| D4 | Wygasanie cache | DynamoDB TTL usuwa wpisy z opóźnieniem (nawet do 48 h), więc Lambda sama porównuje `expiresAt` z bieżącym czasem. TTL służy tylko do sprzątania. |
+| D5 | Klucz OWM | Parametr SSM `SecureString` tworzony ręcznie, bo CloudFormation nie tworzy SecureString. Lambda czyta go w runtime, a klucz nie trafia do zmiennych środowiskowych. |
+| D6 | Ochrona budżetu i limitu OWM | Throttling HTTP API: 10 req/s, burst 20. Darmowy OWM pozwala na 60 wywołań/min, a cache dodatkowo ogranicza liczbę wywołań. |
+| D7 | CORS | API akceptuje tylko domenę CloudFront oraz `http://localhost:8080` (dev, parametr `DevAllowedOrigin`). |
+| D8 | Lambda arm64 | Graviton: tańszy o ok. 20% przy identycznym kodzie w Pythonie. |
+| D9 | Uprawnienia zespołu | Grupa `projekt` ma `PowerUserAccess`, który nie obejmuje IAM, a `sam deploy` tworzy role dla Lambd. Dodatkowa policy pozwala zarządzać tylko rolami `weather-dashboard-*` i przekazywać je wyłącznie do Lambdy. |
+| D11 | Podpowiedzi i jednoznaczność miast | Wiele miast ma tę samą nazwę (Springfield, Waszyngton). Podpowiedzi pochodzą z OWM Geocoding API (darmowe, liczą się do tego samego limitu 60/min). Frontend wysyła zapytanie po 300 ms przerwy w pisaniu i od 2 znaków, a wyniki są w cache 24 h. Po wybraniu podpowiedzi pogodę pobieramy po współrzędnych (zaokrąglonych do 0,01°, ok. 1 km). Enter bez wyboru bierze pierwsze trafienie. |
+| D10 | Strefa czasowa | Wszystkie czasy w odpowiedzi API są w ISO 8601 ze strefą `Europe/Warsaw`. Paczka `tzdata` jest dołączona do Lambdy, żeby nie zależeć od plików strefowych w systemie. |
+
+## 7. Struktura repozytorium
+
+```
+.
+├── template.yaml                 # cała infrastruktura (AWS SAM)
+├── samconfig.toml                # konfiguracja sam build / deploy (bez danych prywatnych)
+├── infra/iam/
+│   └── team-sam-deploy-policy.json   # uprawnienia IAM dla grupy `projekt` (D9)
+├── backend/
+│   ├── weather/app.py            # Lambda GET /weather
+│   ├── weather/requirements.txt  # tzdata
+│   └── favorites/app.py          # Lambda /favorites
+├── tests/                        # pytest + moto
+├── requirements-dev.txt          # zależności do testów lokalnych
+├── scripts/
+│   ├── mock_api.py               # lokalny mock API (port 8081)
+│   └── deploy-frontend.sh        # config.js + s3 sync + invalidacja CloudFront
+└── frontend/
+    ├── index.html
+    ├── styles.css
+    ├── app.js
+    └── config.example.js         # wzór; config.js jest generowany (gitignore)
+```
+
+## 8. API
+
+Bazowy URL: output `ApiUrl` stacka. Wszystkie błędy mają format `{"error": "<kod>", "message": "<komunikat po polsku>"}`.
+
+### `GET /cities?q=<początek nazwy>`
+
+Podpowiedzi do 5 miast. Poniżej 2 znaków zwraca pustą listę bez pytania OWM.
+
+```json
+{"cities": [{"name": "Waszyngton", "originalName": "Washington", "state": "District of Columbia",
+             "country": "US", "lat": 38.9, "lon": -77.04}]}
+```
+
+`name` to nazwa polska (`local_names.pl`), jeśli OWM ją zna, w przeciwnym razie nazwa oryginalna.
+
+### `GET /weather?lat=<..>&lon=<..>` (zalecane) lub `GET /weather?city=<miasto>`
+
+`lat`/`lon` są zaokrąglane do 2 miejsc i to one stanowią klucz cache. `city`: litery, spacje, `-`, `'`, `.`, maks. 85 znaków, opcjonalnie kod kraju, np. `London,GB`; wtedy OWM bierze pierwsze trafienie. Nagłówek odpowiedzi `X-Cache: HIT|MISS`.
+
+```json
+{
+  "city":    {"id": 3094802, "name": "Kraków", "country": "PL", "lat": 50.06, "lon": 19.94},
+  "current": {"time": "2026-12-05T12:00:00+01:00", "temp": 1.2, "feelsLike": -2.5, "humidity": 80,
+              "pressure": 1012, "windSpeed": 3.6, "windDeg": 240,
+              "description": "zachmurzenie umiarkowane", "icon": "03d"},
+  "hourly":  [{"time": "...", "temp": 1.0, "feelsLike": -1.0, "pop": 25, "windSpeed": 2.0,
+               "description": "...", "icon": "01d"}],
+  "daily":   [{"date": "2026-12-05", "tempMin": -0.5, "tempMax": 3.5, "pop": 25,
+               "description": "...", "icon": "01d"}],
+  "timezone": "Europe/Warsaw", "fetchedAt": "...", "cached": false
+}
+```
+
+`hourly`: 8 punktów co 3 h (D3). `daily`: do 5 dni, ikona z godziny najbliższej 12:00. `pop`: prawdopodobieństwo opadów w %. Ikony: `https://openweathermap.org/img/wn/<icon>@2x.png`.
+
+| Kod | `error` | Kiedy |
+|-----|---------|-------|
+| 400 | `missing_city`, `invalid_city`, `invalid_coords` | brak lub niepoprawna nazwa / współrzędne |
+| 404 | `city_not_found` | OWM nie zna miasta |
+| 429 | `rate_limited` | limit OWM (lub throttling API Gateway) |
+| 500 | `config_error`, `internal_error` | zły klucz OWM / błąd w kodzie |
+| 502 | `upstream_error` | błąd po stronie OWM |
+| 504 | `upstream_timeout` | OWM nie odpowiada (timeout 4 s) |
+
+### `/favorites` (wymagany nagłówek `X-Client-Id: <UUID>`)
+
+| Metoda | Ścieżka | Body | Odpowiedź |
+|--------|---------|------|-----------|
+| GET | `/favorites` | – | `200 {"favorites": [{"id": "@38.90,-77.04", "city": "Waszyngton, Stany Zjednoczone", "lat": 38.9, "lon": -77.04, "addedAt": 1764936000}]}` |
+| POST | `/favorites` | `{"city": "Waszyngton, Stany Zjednoczone", "lat": 38.9, "lon": -77.04}` | `201 {"id", "city", "created": true}` lub `200 … "created": false` (już jest) |
+| DELETE | `/favorites/{id}` | – | `204` (`id` z listy, zakodowane w URL) |
+
+`lat`/`lon` są opcjonalne. Bez nich `id` to znormalizowana nazwa, a `city` podlega regułom jak w `/weather`. Z nimi `id` = `@lat,lon`, a `city` to dowolna etykieta do 120 znaków.
+
+Błędy: `400 invalid_client_id / invalid_json / missing_city / invalid_city / invalid_coords / invalid_id`, `409 too_many_favorites` (limit 20), `413 body_too_large`.
+
+## 9. Testy
+
+```bash
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements-dev.txt     # Linux/macOS: .venv/bin/python
+.venv/Scripts/python -m pytest -q
+```
+
+### Frontend lokalnie (bez AWS)
+
+```bash
+cp frontend/config.example.js frontend/config.js      # apiUrl: http://localhost:8081
+.venv/Scripts/python scripts/mock_api.py              # terminal 1: mock API
+cd frontend && python -m http.server 8080             # terminal 2: http://localhost:8080
+```
+
+Mock ma dwa tryby:
+
+- **OFFLINE** (domyślny): podpowiedzi z wbudowanej listy 100 miast (ok. 60 polskich i ok. 40 ze świata, m.in. Waszyngton, Springfield ×3), pogoda jest **zmyślona**. Miasta spoza listy nie zostaną znalezione. To ograniczenie mocka, nie aplikacji. `Nibylandia` zwraca 404, a `Limit` zwraca 429.
+- **ONLINE**: z kluczem OWM w zmiennej środowiskowej mock przepuszcza `/cities` i `/weather` przez prawdziwy kod Lambdy do OpenWeatherMap. Działa wtedy cały świat i prawdziwa pogoda (bez AWS, bez cache):
+
+  ```bash
+  OWM_API_KEY=<klucz> .venv/Scripts/python scripts/mock_api.py
+  ```
+
+  Klucza nie zapisuj w żadnym pliku w repo. Pozwala to sprawdzić komunikaty błędów (F5). Żeby pracować lokalnie na prawdziwym API, wpisz w `config.js` wartość `ApiUrl` ze stacka (CORS dopuszcza `localhost:8080`).
+
+> 💡 Repo w folderze OneDrive potrafi blokować pliki w `.aws-sam/`. Jeśli `sam build` zgłasza „Odmowa dostępu”, usuń katalog `.aws-sam` i uruchom build ponownie.
+
+## 10. Wdrożenie
+
+> ⚠️ Na razie **nic nie jest wdrożone**. Poniższe kroki wykonujemy dopiero po akceptacji.
+
+Wymagania: AWS CLI v2, AWS SAM CLI, Python 3.12, konto OpenWeatherMap.
+
+```bash
+# 1. Logowanie do AWS
+aws login            # lub: aws configure sso
+
+# 1a. (jednorazowo, admin) uprawnienia IAM dla grupy projekt - patrz D9
+sed "s/ACCOUNT_ID/$(aws sts get-caller-identity --query Account --output text)/g" \
+  infra/iam/team-sam-deploy-policy.json > /tmp/policy.json
+aws iam put-group-policy --group-name projekt --policy-name WeatherDashboardSamDeploy \
+  --policy-document file:///tmp/policy.json
+
+# 2. Klucz OpenWeatherMap w SSM (jednorazowo)
+aws ssm put-parameter --region eu-central-1 \
+  --name /weather-dashboard/owm-api-key --type SecureString --value "<KLUCZ_OWM>"
+
+# 3. Walidacja, build i deploy
+sam validate --lint
+sam build
+sam deploy --parameter-overrides BudgetAlertEmail=<twoj@mail>
+
+# 4. Frontend (Git Bash / Linux / macOS)
+bash scripts/deploy-frontend.sh
+```
+
+Outputy stacka: `ApiUrl`, `FrontendUrl`, `FrontendBucketName`, `DistributionId`.

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://openweathermap.org data:; connect-src 'self' https://*.execute-api.eu-central-1.amazonaws.com http://localhost:8081; base-uri 'none'; form-action 'self'">
+  <title>Weather Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%9B%85%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 class="brand">Weather&nbsp;Dashboard</h1>
+    <form id="search-form" class="search" role="search" autocomplete="off">
+      <div class="combo">
+        <label for="city-input" class="visually-hidden">Nazwa miasta</label>
+        <input id="city-input" name="city" type="search" placeholder="Wpisz miasto, np. Waszyngton" maxlength="85" required
+               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions" spellcheck="false">
+        <ul id="suggestions" class="suggestions" role="listbox" aria-label="Podpowiedzi miast" hidden></ul>
+      </div>
+      <button type="submit" id="search-btn">Szukaj</button>
+    </form>
+  </header>
+
+  <main>
+    <div id="alert" class="alert" role="alert" hidden></div>
+
+    <section id="weather" class="weather" hidden aria-live="polite">
+      <article class="card current">
+        <div class="current-head">
+          <div>
+            <h2 id="cur-city"></h2>
+            <p id="cur-time" class="muted"></p>
+          </div>
+          <button id="fav-toggle" type="button" class="fav-btn" aria-pressed="false">☆ Dodaj do ulubionych</button>
+        </div>
+        <div class="current-body">
+          <img id="cur-icon" alt="" width="100" height="100">
+          <div>
+            <p class="temp"><span id="cur-temp"></span>°C</p>
+            <p id="cur-desc" class="desc"></p>
+          </div>
+          <dl class="stats">
+            <div><dt>Odczuwalna</dt><dd id="cur-feels"></dd></div>
+            <div><dt>Wilgotność</dt><dd id="cur-humidity"></dd></div>
+            <div><dt>Ciśnienie</dt><dd id="cur-pressure"></dd></div>
+            <div><dt>Wiatr</dt><dd id="cur-wind"></dd></div>
+          </dl>
+        </div>
+        <p id="cur-meta" class="muted small"></p>
+      </article>
+
+      <article class="card">
+        <h3>Najbliższe 24 godziny <span class="muted small">(co 3 h)</span></h3>
+        <ol id="hourly" class="hourly"></ol>
+      </article>
+
+      <article class="card">
+        <h3>Prognoza na 5 dni</h3>
+        <ol id="daily" class="daily"></ol>
+      </article>
+    </section>
+
+    <section class="favorites">
+      <div class="section-head">
+        <h2>Ulubione miasta</h2>
+        <button id="fav-refresh" type="button" class="link-btn">Odśwież</button>
+      </div>
+      <p id="fav-empty" class="muted">Brak ulubionych miast. Wyszukaj miasto i kliknij „Dodaj do ulubionych”.</p>
+      <ul id="fav-grid" class="fav-grid"></ul>
+    </section>
+  </main>
+
+  <footer class="footer muted small">
+    Dane: <a href="https://openweathermap.org/" rel="noopener" target="_blank">OpenWeatherMap</a> ·
+    czas: Europe/Warsaw · projekt WSB
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

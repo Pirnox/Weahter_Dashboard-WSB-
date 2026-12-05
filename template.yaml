@@ -1,0 +1,366 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Weather Dashboard (projekt WSB) - serverless: S3+CloudFront (frontend), HTTP API + 2x Lambda
+  Python 3.12 (weather, favorites), DynamoDB (cache 10 min + ulubione), klucz OWM w SSM SecureString.
+  Projektowany pod koszt < 5 USD/mies.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: browser -> CloudFront -> S3 (static); browser -> HTTP API -> Lambda -> DynamoDB / OWM
+    must:
+      - region eu-central-1
+      - klucz OWM tylko w SSM SecureString (tworzony recznie, poza stackiem); nigdy w template/env
+      - koszt < 5 USD/mies. -> brak zasobow z oplata stala (NAT, VPC endpoints, WAF)
+    ref:
+      - at: README.md
+        has: wymagania F1-F6/N1-N4, kosztorys, plan etapow
+        scope: project
+
+# ---------------------------------------------------------------------------
+Parameters:
+  OwmApiKeyParameterName:
+    Type: String
+    Default: /weather-dashboard/owm-api-key
+    AllowedPattern: "^/[A-Za-z0-9_./-]+$"
+    Description: Nazwa parametru SSM (SecureString) z kluczem OpenWeatherMap. Parametr tworzysz recznie.
+  BudgetAlertEmail:
+    Type: String
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    Description: Adres e-mail na alerty budzetowe (5 USD / miesiac).
+  DevAllowedOrigin:
+    Type: String
+    Default: http://localhost:8080
+    Description: Dodatkowy origin dopuszczony w CORS (lokalny serwer deweloperski frontendu).
+  CacheTtlSeconds:
+    Type: Number
+    Default: 600
+    MinValue: 60
+    MaxValue: 3600
+    Description: Czas zycia wpisu w WeatherCache (sekundy). Wymaganie - 10 minut.
+
+# ---------------------------------------------------------------------------
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    MemorySize: 256
+    Timeout: 10
+    Environment:
+      Variables:
+        WEATHER_CACHE_TABLE: !Ref WeatherCacheTable
+        FAVORITES_TABLE: !Ref FavoritesTable
+        LOG_LEVEL: INFO
+
+# ---------------------------------------------------------------------------
+Resources:
+  # ---------- Baza danych ----------
+  WeatherCacheTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: cache odpowiedzi OWM (oszczedza limit API, N1 <300 ms); dane odtwarzalne -> Delete zamiast Retain
+        must:
+          - atrybut TTL expiresAt = epoch s; Lambda i tak sprawdza swiezosc (TTL usuwa z opoznieniem do 48 h)
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: cacheKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: cacheKey
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  FavoritesTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: ulubione miasta per anonimowy klient (clientId = UUID z localStorage, brak logowania w zakresie projektu)
+        must:
+          - klucz clientId (HASH) + city (RANGE); zmiana klucza = replacement tabeli
+        mutable: change-with-constraints
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: clientId
+          AttributeType: S
+        - AttributeName: city
+          AttributeType: S
+      KeySchema:
+        - AttributeName: clientId
+          KeyType: HASH
+        - AttributeName: city
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+      SSESpecification:
+        SSEEnabled: true
+
+  # ---------- API ----------
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: HTTP API tanszy i szybszy od REST API; throttling chroni budzet i limit OWM (60 req/min)
+        must:
+          - CORS tylko dla domeny CloudFront + origin dev
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins:
+          - !Sub "https://${Distribution.DomainName}"
+          - !Ref DevAllowedOrigin
+        AllowMethods: [GET, POST, DELETE, OPTIONS]
+        AllowHeaders: [Content-Type, X-Client-Id]
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        Format: >-
+          {"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod",
+          "path":"$context.path","status":"$context.status","latencyMs":"$context.responseLatency",
+          "integrationLatencyMs":"$context.integrationLatency","error":"$context.integrationErrorMessage"}
+
+  # ---------- Lambdy ----------
+  WeatherFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: GET /weather - cache-aside nad OWM (current + forecast 5d/3h); GET /cities - geocoding (podpowiedzi), cache 24 h
+        must:
+          - klucz OWM czytany z SSM w runtime (nie przez dynamic reference -> nie trafia do env/konsoli)
+    Properties:
+      CodeUri: backend/weather/
+      Handler: app.lambda_handler
+      Description: GET /weather (city lub lat/lon) + GET /cities (podpowiedzi) - cache w DynamoDB
+      Environment:
+        Variables:
+          OWM_API_KEY_PARAM: !Ref OwmApiKeyParameterName
+          CACHE_TTL_SECONDS: !Ref CacheTtlSeconds
+          GEO_CACHE_TTL_SECONDS: "86400"
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WeatherCacheTable
+        - Statement:
+            - Sid: ReadOwmApiKey   # tylko ten jeden parametr; aws/ssm KMS key pozwala na decrypt via SSM
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${OwmApiKeyParameterName}"
+      Events:
+        GetWeather:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /weather
+        GetCities:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /cities
+
+  FavoritesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/favorites/
+      Handler: app.lambda_handler
+      Description: GET/POST/DELETE /favorites - ulubione miasta klienta (X-Client-Id)
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FavoritesTable
+      Events:
+        ListFavorites:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: GET
+            Path: /favorites
+        AddFavorite:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: POST
+            Path: /favorites
+        RemoveFavorite:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Method: DELETE
+            Path: /favorites/{id}
+
+  # ---------- Logi (krotka retencja = niski koszt) ----------
+  WeatherFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${WeatherFunction}"
+      RetentionInDays: 14
+
+  FavoritesFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${FavoritesFunction}"
+      RetentionInDays: 14
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub "/aws/apigateway/${AWS::StackName}-access"
+      RetentionInDays: 14
+
+  # ---------- Frontend ----------
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: hosting statyczny; prywatny bucket, dostep tylko przez CloudFront OAC (bez website endpoint -> HTTPS end-to-end)
+        must:
+          - public access block = wszystkie 4 true
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireOldVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 7
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontOAC
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt FrontendBucket.Arn
+              - !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  FrontendOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-frontend-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: HTTPS (N2) + cache statyki; PriceClass_100 = najtansze edge (EU/NA)
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub "${AWS::StackName} frontend"
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: S3Frontend
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt FrontendOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: S3Frontend
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6          # Managed-CachingOptimized
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # Managed-SecurityHeadersPolicy
+
+  # ---------- Koszty ----------
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub "${AWS::StackName}-monthly"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 5
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetAlertEmail
+
+# ---------------------------------------------------------------------------
+Outputs:
+  ApiUrl:
+    Description: Bazowy URL HTTP API (wstawiany do frontend/config.js)
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+  FrontendUrl:
+    Description: Adres aplikacji (CloudFront)
+    Value: !Sub "https://${Distribution.DomainName}"
+  FrontendBucketName:
+    Description: Bucket na pliki frontendu (aws s3 sync)
+    Value: !Ref FrontendBucket
+  DistributionId:
+    Description: ID dystrybucji CloudFront (invalidacja po wdrozeniu frontendu)
+    Value: !Ref Distribution

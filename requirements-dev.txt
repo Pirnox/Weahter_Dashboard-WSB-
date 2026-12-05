@@ -1,0 +1,5 @@
+# Zaleznosci do testow lokalnych (nie trafiaja do Lambdy)
+pytest==9.2.0
+moto[dynamodb,ssm]==5.2.6
+boto3==1.44.19
+tzdata==2026.6
